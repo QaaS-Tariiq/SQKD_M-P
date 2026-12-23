@@ -1,16 +1,17 @@
 import base64
 import io
+
+from fastapi import FastAPI
 import matplotlib
-import matplotlib.pyplot as plt
 from matplotlib.gridspec import GridSpec
+import matplotlib.pyplot as plt
 import numpy as np
 import pennylane as qml
-from fastapi import FastAPI
 from pydantic import BaseModel
 from qiskit import QuantumCircuit
+from qiskit.visualization import plot_bloch_vector
 from qiskit_aer import AerSimulator
 from qiskit_aer.noise import NoiseModel, depolarizing_error
-from qiskit.visualization import plot_bloch_vector
 
 matplotlib.use("Agg")
 app = FastAPI(title="SQKD-QML Detection Service")
@@ -20,8 +21,8 @@ dev = qml.device("default.qubit", wires=n_qubits)
 
 
 def feature_map(x):
-    qml.RY(x[0] * np.pi, wires=0)
-    qml.RY(x[1] * np.pi, wires=1)
+    qml.RY(x[0] * np.pi * 2.0, wires=0)
+    qml.RY(x[1] * np.pi * 4.0, wires=1)
     qml.CNOT(wires=[0, 1])
 
 
@@ -38,7 +39,7 @@ def qml_classifier(x, weights):
     return qml.expval(qml.PauliZ(0))
 
 
-# REMPLACER PAR VOS POIDS APRÈS ENTRAÎNEMENT
+# REMPLACER PAR LA SORTIE DE train.py APRÈS ENTRAÎNEMENT
 QML_WEIGHTS = np.array([
     [0.45, 1.21, -0.32],
     [1.10, -0.85, 0.42],
@@ -54,15 +55,14 @@ class SimulationRequest(BaseModel):
 
 
 def simulate_sqkd(n_bits, noise, eve, eve_rate):
-    np.random.seed(None)
     alice_bits = np.random.randint(2, size=n_bits)
     alice_bases = np.random.randint(2, size=n_bits)
     bob_actions = np.random.randint(2, size=n_bits)
 
     noise_model = NoiseModel()
     if noise > 0:
-        error = depolarizing_error(noise, 1)
-        noise_model.add_all_qubit_quantum_error(error, ["id"])
+        error_1q = depolarizing_error(noise, 1)
+        noise_model.add_all_qubit_quantum_error(error_1q, ["id", "h"])
 
     simulator = AerSimulator()
     circuits = []
@@ -95,11 +95,10 @@ def simulate_sqkd(n_bits, noise, eve, eve_rate):
     job = simulator.run(circuits, shots=1, noise_model=noise_model)
     result = job.result()
 
-    bob_results, alice_results = [], []
+    bob_results = []
     for i in range(n_bits):
         counts = result.get_counts(f"qc_{i}")
         bitstring = list(counts.keys())[0].replace(" ", "")
-        alice_results.append(int(bitstring[0]))
         bob_results.append(int(bitstring[1]))
 
     key_indices = (alice_bases == 0) & (bob_actions == 1)
@@ -122,6 +121,12 @@ def build_dose_map():
             if (i - 4.5) ** 2 + (j - 4.5) ** 2 < 12:
                 dose[i, j] = 1
     return dose
+
+
+def expand_key_for_demo(key: np.ndarray, length: int = 100) -> np.ndarray:
+    if len(key) == 0:
+        return np.zeros(length, dtype=int)
+    return np.resize(key.astype(int), length)
 
 
 def draw_bloch_sphere(ax, status: str, dark_mode: bool = False):
@@ -158,41 +163,18 @@ def draw_bloch_sphere(ax, status: str, dark_mode: bool = False):
     ax.set_zlim([-0.75, 0.75])
     ax.set_box_aspect([1, 1, 1])
     ax.set_axis_off()
-    ax.set_title(
-        title,
-        fontsize=10,
-        color="#F8FAFC" if dark_mode else "#111827",
-        pad=14,
-    )
+    ax.set_title(title, fontsize=10, color="#F8FAFC" if dark_mode else "#111827", pad=14)
 
 
 def build_instagram_dashboard_b64(
-    status: str,
-    qber: float,
-    key_len: int,
-    expval: float,
-    n_bits: int,
-    noise_level: float,
-    dose_map: np.ndarray,
-    encrypted_map: np.ndarray,
-    decrypted_map: np.ndarray,
+    status, qber, key_len, expval, n_bits, noise_level, dose_map, encrypted_map, decrypted_map
 ) -> str:
     is_secure = status == "SECURE"
     accent = "#22C55E" if is_secure else "#EF4444"
-    bg = "#0B0F17"
-    card_bg = "#121826"
-    fg = "#F8FAFC"
-    muted = "#94A3B8"
+    bg, card_bg, fg, muted = "#0B0F17", "#121826", "#F8FAFC", "#94A3B8"
 
     fig = plt.figure(figsize=(10.8, 13.5), dpi=160, facecolor=bg)
-    gs = GridSpec(
-        3,
-        3,
-        figure=fig,
-        height_ratios=[0.14, 0.44, 0.42],
-        hspace=0.34,
-        wspace=0.22,
-    )
+    gs = GridSpec(3, 3, figure=fig, height_ratios=[0.14, 0.44, 0.42], hspace=0.34, wspace=0.22)
 
     ax_hdr = fig.add_subplot(gs[0, :])
     ax_hdr.set_facecolor(card_bg)
@@ -202,31 +184,14 @@ def build_instagram_dashboard_b64(
         spine.set_color(accent if not is_secure else "#1E293B")
         spine.set_linewidth(1.5)
 
-    ax_hdr.text(
-        0.03,
-        0.66,
-        "SQKD × QML  |  DOSIMÉTRIE",
-        color=muted,
-        fontsize=10.5,
-        fontweight="bold",
-        va="center",
-    )
-    ax_hdr.text(
-        0.03,
-        0.28,
-        f"STATUT : {status}",
-        color=accent,
-        fontsize=18,
-        fontweight="bold",
-        va="center",
-    )
+    ax_hdr.text(0.03, 0.66, "SQKD × QML  |  DOSIMÉTRIE", color=muted, fontsize=10.5, fontweight="bold", va="center")
+    ax_hdr.text(0.03, 0.28, f"STATUT : {status}", color=accent, fontsize=18, fontweight="bold", va="center")
 
-    kpis = [
+    for label, val, x in [
         ("QBER", f"{qber * 100:.1f}%", 0.56),
         ("SCORE QML", f"{expval:+.2f}", 0.73),
         ("CLÉ", f"{key_len}", 0.90),
-    ]
-    for label, val, x in kpis:
+    ]:
         ax_hdr.text(x, 0.68, label, color=muted, fontsize=9.5, ha="center", va="center")
         ax_hdr.text(x, 0.28, val, color=fg, fontsize=15, fontweight="bold", ha="center", va="center")
 
@@ -234,11 +199,10 @@ def build_instagram_dashboard_b64(
     ax_bar.set_facecolor(card_bg)
     labels = ["QBER", "Seuil", "QML×10"]
     vals = [qber * 100, 11.0, expval * 10]
-    bar_colors = ["#38BDF8", "#F59E0B", accent]
-    bars = ax_bar.bar(labels, vals, color=bar_colors, width=0.55, edgecolor="none", zorder=3)
+    bars = ax_bar.bar(labels, vals, color=["#38BDF8", "#F59E0B", accent], width=0.55, zorder=3)
     ax_bar.axhline(11.0, color="#F59E0B", linestyle="--", linewidth=1.3, zorder=2)
     ax_bar.grid(axis="y", color="#1E293B", linestyle="-", linewidth=0.8, zorder=0)
-    ax_bar.set_ylim(0, max(max(vals) * 1.22, 18))
+    ax_bar.set_ylim(min(0.0, min(vals) * 1.25 - 1.0), max(max(vals) * 1.22, 18.0))
     ax_bar.set_ylabel("Valeurs relatives", color=muted, fontsize=10)
     ax_bar.set_title("Diagnostic du canal", color=fg, fontsize=12.5, fontweight="bold", pad=12)
     ax_bar.tick_params(colors=fg, labelsize=10.5)
@@ -247,18 +211,10 @@ def build_instagram_dashboard_b64(
     for spine in ["bottom", "left"]:
         ax_bar.spines[spine].set_color("#334155")
 
-    for bar, txt in zip(bars, [f"{qber * 100:.1f}%", "11%", f"{expval:.2f}"]):
+    for bar, txt in zip(bars, [f"{qber * 100:.1f}%", "11%", f"{expval:+.2f}"]):
         h = bar.get_height()
-        ax_bar.text(
-            bar.get_x() + bar.get_width() / 2,
-            max(h, 0) + 0.8,
-            txt,
-            ha="center",
-            va="bottom",
-            color=fg,
-            fontsize=10.5,
-            fontweight="bold",
-        )
+        y_pos = max(h, 0.0) + 0.8 if h >= 0 else h - 1.8
+        ax_bar.text(bar.get_x() + bar.get_width() / 2, y_pos, txt, ha="center", va="bottom", color=fg, fontsize=10.5, fontweight="bold")
 
     ax_bloch = fig.add_subplot(gs[1, 2], projection="3d")
     ax_bloch.set_facecolor(card_bg)
@@ -267,12 +223,7 @@ def build_instagram_dashboard_b64(
     panels = [
         (gs[2, 0], "1. Plan", dose_map, muted),
         (gs[2, 1], "2. Cryptage", encrypted_map, "#38BDF8"),
-        (
-            gs[2, 2],
-            "3. Déchiffré" if is_secure else "3. Corrompu",
-            decrypted_map,
-            accent,
-        ),
+        (gs[2, 2], "3. Déchiffré" if is_secure else "3. Corrompu", decrypted_map, accent),
     ]
     for spec, title, img, t_color in panels:
         ax = fig.add_subplot(spec)
@@ -288,13 +239,12 @@ def build_instagram_dashboard_b64(
     fig.text(
         0.5,
         0.018,
-        f"N={n_bits}  ·  Bruit={noise_level * 100:.1f}%  ·  Simulation SQKD-QML (preuve de concept)",
+        f"N={n_bits}  ·  Bruit={noise_level * 100:.1f}%  ·  Clé étendue (démo 10×10, non clinique)",
         ha="center",
         va="bottom",
         color=muted,
         fontsize=9.5,
     )
-
     fig.subplots_adjust(left=0.07, right=0.96, top=0.95, bottom=0.055)
     buf = io.BytesIO()
     plt.savefig(buf, format="png", dpi=160, facecolor=bg)
@@ -304,61 +254,22 @@ def build_instagram_dashboard_b64(
 
 
 def build_telegram_dashboard_b64(
-    status: str,
-    qber: float,
-    key_len: int,
-    expval: float,
-    n_bits: int,
-    noise_level: float,
-    dose_map: np.ndarray,
-    encrypted_map: np.ndarray,
-    decrypted_map: np.ndarray,
+    status, qber, key_len, expval, n_bits, noise_level, dose_map, encrypted_map, decrypted_map
 ) -> str:
     is_secure = status == "SECURE"
     fig = plt.figure(figsize=(12.6, 8.5), dpi=150)
-    gs = GridSpec(
-        2,
-        3,
-        figure=fig,
-        width_ratios=[1.0, 1.0, 1.0],
-        height_ratios=[1.05, 1.0],
-        wspace=0.16,
-        hspace=0.24,
-    )
+    gs = GridSpec(2, 3, figure=fig, width_ratios=[1.0, 1.0, 1.0], height_ratios=[1.05, 1.0], wspace=0.16, hspace=0.24)
 
     ax1 = fig.add_subplot(gs[0, :2])
     labels = ["QBER Mesuré", "Seuil (11%)", "Score QML (×10)"]
     values = [qber * 100, 11.0, expval * 10]
-    colors = ["#377eb8", "#ff7f00", "#4daf4a" if is_secure else "#e41a1c"]
-    bars = ax1.bar(labels, values, color=colors, width=0.68)
-
+    bars = ax1.bar(labels, values, color=["#377eb8", "#ff7f00", "#4daf4a" if is_secure else "#e41a1c"], width=0.68)
     ax1.axhline(11.0, color="#ff7f00", linestyle="--", linewidth=1.2, alpha=0.85)
-    for bar, raw_val, display_txt in zip(
-        bars,
-        values,
-        [f"{qber * 100:.1f}%", "11.0%", f"{expval:.2f}"],
-    ):
-        ax1.text(
-            bar.get_x() + bar.get_width() / 2,
-            max(raw_val, 0) + 0.6,
-            display_txt,
-            ha="center",
-            va="bottom",
-            fontsize=9.5,
-            fontweight="bold",
-        )
-
-    ax1.set_ylim(0, max(max(values) * 1.18, 16))
+    for bar, raw_val, display_txt in zip(bars, values, [f"{qber * 100:.1f}%", "11.0%", f"{expval:+.2f}"]):
+        ax1.text(bar.get_x() + bar.get_width() / 2, max(raw_val, 0.0) + 0.6, display_txt, ha="center", va="bottom", fontsize=9.5, fontweight="bold")
+    ax1.set_ylim(min(0.0, min(values) * 1.2), max(max(values) * 1.18, 16.0))
     ax1.set_ylabel("Valeurs relatives (%)", fontsize=10)
-    status_color = "#2ca02c" if is_secure else "#d62728"
-    ax1.set_title(
-        f"Diagnostic du Canal SQKD : {status}",
-        fontsize=13,
-        fontweight="bold",
-        color=status_color,
-        pad=10,
-    )
-    ax1.tick_params(axis="x", labelsize=9.5)
+    ax1.set_title(f"Diagnostic du Canal SQKD : {status}", fontsize=13, fontweight="bold", color="#2ca02c" if is_secure else "#d62728", pad=10)
 
     ax_bloch = fig.add_subplot(gs[0, 2], projection="3d")
     draw_bloch_sphere(ax_bloch, status, dark_mode=False)
@@ -366,12 +277,7 @@ def build_telegram_dashboard_b64(
     panels = [
         (gs[1, 0], "1. Plan de Dosimétrie", dose_map, "black"),
         (gs[1, 1], "2. Cryptage Quantique", encrypted_map, "black"),
-        (
-            gs[1, 2],
-            "3. Déchiffrement Intact" if is_secure else "3. Déchiffrement Impossible",
-            decrypted_map,
-            "#2ca02c" if is_secure else "#d62728",
-        ),
+        (gs[1, 2], "3. Déchiffrement Intact" if is_secure else "3. Déchiffrement Impossible", decrypted_map, "#2ca02c" if is_secure else "#d62728"),
     ]
     for spec, title, img, title_color in panels:
         ax = fig.add_subplot(spec)
@@ -382,14 +288,12 @@ def build_telegram_dashboard_b64(
     fig.text(
         0.5,
         0.012,
-        f"N={n_bits} bits  |  Bruit={noise_level * 100:.1f}%  |  "
-        f"Clé tamisée={key_len}  |  QBER={qber * 100:.2f}%  |  E={expval:.3f}",
+        f"N={n_bits} bits  |  Bruit={noise_level * 100:.1f}%  |  Clé tamisée={key_len}  |  QBER={qber * 100:.2f}%  |  E={expval:+.3f}",
         ha="center",
         va="bottom",
         fontsize=9,
         color="#444444",
     )
-
     fig.subplots_adjust(left=0.06, right=0.98, top=0.93, bottom=0.06, wspace=0.16, hspace=0.24)
     buf = io.BytesIO()
     plt.savefig(buf, format="png", dpi=150)
@@ -424,11 +328,10 @@ def run_simulation(req: SimulationRequest):
 
     dose_map = build_dose_map()
     flat_dose = dose_map.flatten()
-    k = min(len(alice_key), len(bob_key), 100)
-    alice_pad = np.concatenate([alice_key[:k], np.zeros(100 - k, dtype=int)])
-    bob_pad = np.concatenate([bob_key[:k], np.zeros(100 - k, dtype=int)])
-    encrypted_map = np.bitwise_xor(flat_dose, alice_pad).reshape((10, 10))
-    decrypted_map = np.bitwise_xor(encrypted_map.flatten(), bob_pad).reshape((10, 10))
+    alice_ext = expand_key_for_demo(alice_key, 100)
+    bob_ext = expand_key_for_demo(bob_key, 100)
+    encrypted_map = np.bitwise_xor(flat_dose, alice_ext).reshape((10, 10))
+    decrypted_map = np.bitwise_xor(encrypted_map.flatten(), bob_ext).reshape((10, 10))
 
     if req.format_mode.lower() == "telegram":
         img_b64 = build_telegram_dashboard_b64(
